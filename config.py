@@ -8,13 +8,13 @@
 import os
 
 # ── Execution ──────────────────────────────────────────────────────────────────
-PAPER_TRADE: bool = os.environ.get("PAPER_TRADE", "true").lower() == "true"
-UPSTOX_API_KEY: str = os.getenv("UPSTOX_API_KEY", "")
-UPSTOX_API_SECRET: str = os.getenv("UPSTOX_API_SECRET", "")
-UPSTOX_TOKEN: str = os.getenv("UPSTOX_TOKEN", "")  # This is the Access Token
+PAPER_TRADE = os.getenv("PAPER_TRADE", "true").lower() == "true"
+UPSTOX_API_KEY = os.getenv("UPSTOX_API_KEY", "")
+UPSTOX_API_SECRET = os.getenv("UPSTOX_API_SECRET", "")
+UPSTOX_TOKEN = os.getenv("UPSTOX_TOKEN", "")  # This is the Access Token
 REDIRECT_URI = os.getenv("REDIRECT_URI", "http://localhost:8080") # Default for Upstox apps
-TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID: str = os.environ.get("TELEGRAM_CHAT_ID", "")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 # ── Upstox Base URL (from orderGateway.ts constructor default) ─────────────────
 UPSTOX_API_BASE = "https://api.upstox.com/v2"
