@@ -9,7 +9,10 @@ import os
 
 # ── Execution ──────────────────────────────────────────────────────────────────
 PAPER_TRADE: bool = os.environ.get("PAPER_TRADE", "true").lower() == "true"
-UPSTOX_TOKEN: str = os.environ.get("UPSTOX_TOKEN", "")
+UPSTOX_API_KEY = os.getenv("UPSTOX_API_KEY", "")
+UPSTOX_API_SECRET = os.getenv("UPSTOX_API_SECRET", "")
+UPSTOX_TOKEN = os.getenv("UPSTOX_TOKEN", "")  # This is the Access Token
+REDIRECT_URI = os.getenv("REDIRECT_URI", "http://localhost:8080") # Default for Upstox apps
 TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID: str = os.environ.get("TELEGRAM_CHAT_ID", "")
 
