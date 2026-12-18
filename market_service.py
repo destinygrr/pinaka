@@ -1,0 +1,692 @@
+# ─── market_service.py ────────────────────────────────────────────────────────
+# Source: app/client/src/lib/marketService.ts
+# 1:1 port of all fetch functions to direct Upstox REST API calls.
+
+import requests
+import logging
+from typing import Optional
+
+from config import (
+    UPSTOX_API_BASE,
+    UNDERLYING_INSTRUMENT_KEYS,
+    VIX_INSTRUMENT_KEY,
+    MARKET_DATA_NSE_FO_INDEX_FUTURES,
+    MARKET_DATA_NSE_EQ_CASH,
+    NIFTY50_INSTRUMENT_KEYS,
+    OTM_SKIP,
+)
+from indicators import compute_all_indicators, get_otm_strike
+from v3_sentiment import (
+    evaluate_global_sentiment,
+    evaluate_nifty_sentiment_from_advance_count,
+    evaluate_pcr,
+    get_v3_signal,
+)
+from synthetic_calculators import (
+    compute_mmi,
+    compute_proxy_flow,
+    compute_proxy_valuation,
+    compute_straddle_iv,
+    resolve_contract_lot_size,
+)
+from vrd_signals import classify_news
+
+
+def _headers(token: str) -> dict:
+    return {
+        "Accept": "application/json",
+        "Authorization": f"Bearer {token}",
+    }
+
+
+# ── fetch VIX ─────────────────────────────────────────────────────────────────
+def fetch_vix(token: str) -> Optional[float]:
+    """
+    Source: marketService.ts → fetchGlobalMarketData → API_MARKET_VIX
+    GET /v2/market-quote/quotes?instrument_key=NSE_INDEX|India VIX
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/market-quote/quotes"
+        resp = requests.get(
+            url,
+            params={"instrument_key": VIX_INSTRUMENT_KEY},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            logging.warning(f"VIX fetch HTTP {resp.status_code}")
+            return None
+        data = resp.json().get("data", {})
+        key = VIX_INSTRUMENT_KEY.replace("|", ":")
+        return data.get(key, {}).get("last_price")
+    except Exception as e:
+        logging.error(f"fetch_vix error: {e}")
+        return None
+
+
+# ── fetch FII ─────────────────────────────────────────────────────────────────
+def fetch_fii(token: str) -> Optional[dict]:
+    """
+    Source: marketService.ts → fetchGlobalMarketData → API_MARKET_FII
+    GET /v2/market/fii?data_type=NSE_FO|INDEX_FUTURES&interval=1D
+    Response shape: {status, data: {NSE_FO|INDEX_FUTURES: [{time_stamp, total_long_contracts,
+                     total_short_contracts, buy_amount, sell_amount}]}}
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/market/fii"
+        resp = requests.get(
+            url,
+            params={"data_type": MARKET_DATA_NSE_FO_INDEX_FUTURES, "interval": "1D"},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            logging.warning(f"FII fetch HTTP {resp.status_code}")
+            return None
+        return resp.json()
+    except Exception as e:
+        logging.error(f"fetch_fii error: {e}")
+        return None
+
+
+# ── fetch DII ─────────────────────────────────────────────────────────────────
+def fetch_dii(token: str) -> Optional[dict]:
+    """
+    Source: marketService.ts → fetchGlobalMarketData → API_MARKET_DII
+    GET /v2/market/dii?data_type=NSE_EQ|CASH&interval=1D
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/market/dii"
+        resp = requests.get(
+            url,
+            params={"data_type": MARKET_DATA_NSE_EQ_CASH, "interval": "1D"},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            logging.warning(f"DII fetch HTTP {resp.status_code}")
+            return None
+        return resp.json()
+    except Exception as e:
+        logging.error(f"fetch_dii error: {e}")
+        return None
+
+
+# ── fetch News ────────────────────────────────────────────────────────────────
+def fetch_news(token: str, instrument_keys: str) -> list:
+    """
+    Source: marketService.ts → fetchGlobalMarketData → API_MARKET_NEWS
+    GET /v2/news?category=instrument_keys&instrument_keys={keys}
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/news"
+        resp = requests.get(
+            url,
+            params={"category": "instrument_keys", "instrument_keys": instrument_keys},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return []
+        raw = resp.json().get("data") or {}
+        if isinstance(raw, list):
+            return raw
+        return [item for sublist in raw.values() for item in sublist]
+    except Exception as e:
+        logging.error(f"fetch_news error: {e}")
+        return []
+
+
+# ── fetch Global Indices ───────────────────────────────────────────────────────
+def fetch_global_indices(token: str) -> dict:
+    """
+    Source: marketService.ts → fetchMarket → API_MARKET_GLOBAL_INDICES
+    GET /v2/market/global-indices
+    Returns: {data: [GlobalIndexItem], giftNifty: ...}
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/market/global-indices"
+        resp = requests.get(url, headers=_headers(token), timeout=10)
+        if resp.status_code != 200:
+            logging.warning(f"global indices HTTP {resp.status_code}")
+            return {"data": [], "giftNifty": None}
+        body = resp.json()
+        return {
+            "data": body.get("data") or [],
+            "giftNifty": body.get("giftNifty"),
+        }
+    except Exception as e:
+        logging.error(f"fetch_global_indices error: {e}")
+        return {"data": [], "giftNifty": None}
+
+
+# ── fetch Candles ──────────────────────────────────────────────────────────────
+def fetch_candles_intraday(token: str, instrument_key: str, interval: str = "1minute") -> list:
+    """
+    Source: marketService.ts → fetchMarket → API_MARKET_CANDLES_INTRADAY
+    GET /v2/historical-candle/intraday/{instrument_key}/{interval}
+    Returns list of candles: [timestamp, open, high, low, close, volume, oi?]
+    """
+    try:
+        encoded_key = instrument_key.replace("|", "%7C")
+        url = f"{UPSTOX_API_BASE}/historical-candle/intraday/{encoded_key}/{interval}"
+        resp = requests.get(url, headers=_headers(token), timeout=10)
+        if resp.status_code != 200:
+            logging.warning(f"candles HTTP {resp.status_code}")
+            return []
+        return resp.json().get("data", {}).get("candles") or []
+    except Exception as e:
+        logging.error(f"fetch_candles_intraday error: {e}")
+        return []
+
+
+# ── fetch Breadth (Upstox market-quote — Nifty 50 constituents) ───────────────
+def fetch_breadth(token: str) -> Optional[dict]:
+    """
+    Source: marketService.ts → fetchMarket → API_MARKET_BREADTH
+    Implementation: Upstox market-quote/quotes for Nifty 50 constituent list.
+    Counts advances (last_price > close) and declines (last_price < close).
+    Returns: {advances: int, declines: int, ratio: float, total: int}
+    """
+    try:
+        keys = ",".join(NIFTY50_INSTRUMENT_KEYS)
+        url = f"{UPSTOX_API_BASE}/market-quote/quotes"
+        resp = requests.get(
+            url,
+            params={"instrument_key": keys},
+            headers=_headers(token),
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            logging.warning(f"breadth HTTP {resp.status_code}")
+            return None
+
+        data = resp.json().get("data", {})
+        advances = 0
+        declines = 0
+
+        for key in data:
+            quote = data[key]
+            last_price = quote.get("last_price", 0)
+            prev_close = quote.get("close", 0)
+            if last_price > prev_close:
+                advances += 1
+            elif last_price < prev_close:
+                declines += 1
+
+        total = advances + declines
+        ratio = advances / declines if declines > 0 else float(advances)
+
+        logging.info(f"Breadth: {advances}↑ {declines}↓ ratio={ratio:.2f}")
+        return {
+            "advances": advances,
+            "declines": declines,
+            "ratio": round(ratio, 2),
+            "total": total,
+        }
+    except Exception as e:
+        logging.error(f"fetch_breadth error: {e}")
+        return None
+
+
+# ── fetch Option Contracts ─────────────────────────────────────────────────────
+def fetch_option_contracts(token: str, instrument_key: str) -> dict:
+    """
+    Source: marketService.ts → fetchMarket → API_MARKET_OPTION_CONTRACTS
+    GET /v2/option/contracts?instrument_key={key}
+    Returns: {data: [OptionContract], expiries: [str]}
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/option/contracts"
+        resp = requests.get(
+            url,
+            params={"instrument_key": instrument_key},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            logging.warning(f"option contracts HTTP {resp.status_code}")
+            return {"data": [], "expiries": []}
+        body = resp.json()
+        contracts = body.get("data") or []
+        expiries = body.get("expiries") or []
+        return {"data": contracts, "expiries": expiries}
+    except Exception as e:
+        logging.error(f"fetch_option_contracts error: {e}")
+        return {"data": [], "expiries": []}
+
+
+# ── fetch Option Chain ─────────────────────────────────────────────────────────
+def fetch_option_chain(token: str, instrument_key: str, expiry_date: str) -> list:
+    """
+    Source: marketService.ts → fetchMarket → API_MARKET_OPTION_CHAIN
+    GET /v2/option/chain?instrument_key={key}&expiry_date={date}
+    Returns: list of OptionData
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/option/chain"
+        resp = requests.get(
+            url,
+            params={"instrument_key": instrument_key, "expiry_date": expiry_date},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            logging.warning(f"option chain {expiry_date} HTTP {resp.status_code}")
+            return []
+        return resp.json().get("data") or []
+    except Exception as e:
+        logging.error(f"fetch_option_chain error: {e}")
+        return []
+
+
+# ── fetch PCR ─────────────────────────────────────────────────────────────────
+def fetch_pcr(token: str, instrument_key: str, expiry: str) -> Optional[float]:
+    """
+    Source: marketService.ts → fetchSymbolSentiment → API_MARKET_PCR
+    GET /v2/market/pcr?instrument_key={key}&expiry_date={date}
+    Returns: official PCR value or None
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/market/pcr"
+        resp = requests.get(
+            url,
+            params={"instrument_key": instrument_key, "expiry_date": expiry},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return None
+        return resp.json().get("value")
+    except Exception as e:
+        logging.error(f"fetch_pcr error: {e}")
+        return None
+
+
+# ── fetch Max Pain ─────────────────────────────────────────────────────────────
+def fetch_max_pain(token: str, instrument_key: str, expiry: str) -> Optional[float]:
+    """
+    Source: marketService.ts → fetchSymbolSentiment → API_MARKET_MAX_PAIN
+    GET /v2/market/max-pain?instrument_key={key}&expiry_date={date}
+    Returns: max pain strike or None
+    """
+    try:
+        url = f"{UPSTOX_API_BASE}/market/max-pain"
+        resp = requests.get(
+            url,
+            params={"instrument_key": instrument_key, "expiry_date": expiry},
+            headers=_headers(token),
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return None
+        return resp.json().get("data", {}).get("max_pain")
+    except Exception as e:
+        logging.error(f"fetch_max_pain error: {e}")
+        return None
+
+
+# ── fetchGlobalMarketData ──────────────────────────────────────────────────────
+# Source: marketService.ts → fetchGlobalMarketData
+def fetch_global_market_data(token: str, primary_option_chain: list, target_symbols: list) -> dict:
+    """
+    Returns: GlobalSentimentData
+    {vix, fiiLongShort, fiiPositioning, newsAlerts}
+    """
+    instrument_keys = ",".join(
+        UNDERLYING_INSTRUMENT_KEYS.get(sym, "") for sym in target_symbols
+    )
+
+    # ── VIX ───────────────────────────────────────────────────────────────────
+    vix = fetch_vix(token)
+    if vix is not None:
+        logging.info(f"VIX={vix}")
+    else:
+        logging.warning("VIX returned None")
+
+    # ── FII ───────────────────────────────────────────────────────────────────
+    fii_long_short = None
+    fii_positioning = None
+    fii_resp = fetch_fii(token)
+
+    if fii_resp and fii_resp.get("data"):
+        fii_data = fii_resp["data"]
+        index_futures = fii_data.get(MARKET_DATA_NSE_FO_INDEX_FUTURES) or []
+        sorted_fii = sorted(index_futures, key=lambda x: x.get("time_stamp", 0), reverse=True)
+        latest_fii = sorted_fii[0] if sorted_fii else None
+        if latest_fii:
+            long = latest_fii.get("total_long_contracts", 0) or 0
+            short = latest_fii.get("total_short_contracts", 0) or 0
+            total = long + short
+            if total > 0:
+                # Trend: compare today vs up to 3 periods back
+                # Source: marketService.ts exact logic
+                short_pct_trend = None
+                if len(sorted_fii) >= 2:
+                    def get_short_pct(entry):
+                        l = entry.get("total_long_contracts", 0) or 0
+                        s = entry.get("total_short_contracts", 0) or 0
+                        return (s / (l + s) * 100) if (l + s) > 0 else 0
+
+                    today_short_pct = get_short_pct(sorted_fii[0])
+                    comparison_idx = min(len(sorted_fii) - 1, 3)
+                    past_short_pct = get_short_pct(sorted_fii[comparison_idx])
+                    if today_short_pct - past_short_pct > 1.5:
+                        short_pct_trend = "Rising"
+                    elif past_short_pct - today_short_pct > 1.5:
+                        short_pct_trend = "Falling"
+                    else:
+                        short_pct_trend = "Stable"
+
+                long_pct = round((long / total) * 100, 1)
+                short_pct = round((short / total) * 100, 1)
+                fii_long_short = {
+                    "longPct": long_pct,
+                    "shortPct": short_pct,
+                    "shortPctTrend": short_pct_trend,
+                }
+
+                # consecutiveShortDays: count from most recent where net < 0, break on first non-short
+                net_pos = long - short
+                short_days = 0
+                for entry in sorted_fii:
+                    entry_net = (entry.get("total_long_contracts", 0) or 0) - (entry.get("total_short_contracts", 0) or 0)
+                    if entry_net < 0:
+                        short_days += 1
+                    else:
+                        break
+
+                fii_positioning = {
+                    "netPosition": net_pos,
+                    "consecutiveShortDays": short_days or None,
+                }
+                logging.info(
+                    f"FII: L={long_pct}% S={short_pct}% ({short_pct_trend}) Net={net_pos}"
+                )
+
+    # Fallback to proxy/synthetic FII if Upstox FII failed
+    # Source: marketService.ts exact fallback logic
+    nifty_ltp = primary_option_chain[0].get("underlying_spot_price", 0) if primary_option_chain else 0
+    if not fii_long_short or not fii_positioning:
+        proxy_flow = compute_proxy_flow(primary_option_chain, nifty_ltp)
+        if proxy_flow["longPct"] is not None and proxy_flow["shortPct"] is not None:
+            fii_long_short = {
+                "longPct": proxy_flow["longPct"],
+                "shortPct": proxy_flow["shortPct"],
+                "shortPctTrend": "Stable",
+            }
+        fii_positioning = (
+            {
+                "netPosition": proxy_flow["netPosition"],
+                "consecutiveShortDays": proxy_flow["consecutiveShortDays"],
+            }
+            if proxy_flow["netPosition"] is not None
+            else None
+        )
+        logging.warning("FII API unavailable; fell back to synthetic flow options estimate")
+
+    # ── DII (logged but not used in scoring) ──────────────────────────────────
+    dii_resp = fetch_dii(token)
+    if dii_resp and dii_resp.get("data"):
+        dii_data = dii_resp["data"]
+        cash_list = dii_data.get(MARKET_DATA_NSE_EQ_CASH) or []
+        latest_dii = sorted(cash_list, key=lambda x: x.get("time_stamp", 0), reverse=True)
+        if latest_dii:
+            net_cash = (latest_dii[0].get("buy_amount", 0) or 0) - (latest_dii[0].get("sell_amount", 0) or 0)
+            logging.info(f"DII Cash Net: {net_cash / 10_000_000:.2f} Cr")
+
+    # ── News ──────────────────────────────────────────────────────────────────
+    news_items = fetch_news(token, instrument_keys)
+    news_alerts = []
+    if news_items:
+        news_alerts = classify_news(news_items)
+        logging.info(f"News: {len(news_items)} articles → {len(news_alerts)} alerts")
+
+    return {
+        "vix": vix,
+        "fiiLongShort": fii_long_short,
+        "fiiPositioning": fii_positioning,
+        "newsAlerts": news_alerts,
+    }
+
+
+# ── fetchSymbolSentiment ───────────────────────────────────────────────────────
+# Source: marketService.ts → fetchSymbolSentiment
+def fetch_symbol_sentiment(
+    token: str,
+    underlying_symbol: str,
+    instrument_key: str,
+    option_chain: list,
+    indicators: dict,
+    breadth: Optional[dict],
+    gift_nifty,
+    global_data: dict,
+) -> dict:
+    """
+    Returns VrdData dict.
+    """
+    latest_expiry = option_chain[0].get("expiry", "") if option_chain else ""
+
+    # ── PCR ───────────────────────────────────────────────────────────────────
+    official_pcr = fetch_pcr(token, instrument_key, latest_expiry)
+    if official_pcr is not None:
+        logging.info(f"PCR ({underlying_symbol})={official_pcr:.3f}")
+    effective_pcr = official_pcr if official_pcr is not None else indicators.get("pcrValue", 1.0)
+    logging.info(f"PCR effective={effective_pcr:.3f}")
+
+    # ── Max Pain ──────────────────────────────────────────────────────────────
+    max_pain = fetch_max_pain(token, instrument_key, latest_expiry)
+    if max_pain is not None:
+        logging.info(f"Max Pain ({underlying_symbol})={max_pain}")
+
+    # ── Support / Resistance walls from option chain OI ───────────────────────
+    # Source: marketService.ts exact logic
+    support_wall = None
+    resistance_wall = None
+    if option_chain:
+        max_put_oi = -1
+        max_call_oi = -1
+        for strike in option_chain:
+            put_oi = (strike.get("put_options", {}).get("market_data", {}).get("oi") or 0)
+            call_oi = (strike.get("call_options", {}).get("market_data", {}).get("oi") or 0)
+            if put_oi > max_put_oi:
+                max_put_oi = put_oi
+                support_wall = strike.get("strike_price")
+            if call_oi > max_call_oi:
+                max_call_oi = call_oi
+                resistance_wall = strike.get("strike_price")
+
+    ltp = option_chain[0].get("underlying_spot_price", 0) if option_chain else 0
+
+    # ── Straddle IV ───────────────────────────────────────────────────────────
+    straddle_iv = compute_straddle_iv(option_chain, ltp, global_data.get("vix"))
+    logging.debug(
+        f"Straddle IV {underlying_symbol}: ATM IV={straddle_iv['currentIv']} "
+        f"VIX={global_data.get('vix')} → {straddle_iv['percentAboveAvg']}% above avg"
+    )
+
+    # ── AD Ratio ──────────────────────────────────────────────────────────────
+    ad_ratio = breadth.get("ratio") if breadth else None
+
+    # ── Proxy Valuation (synthetic Nifty PE) ──────────────────────────────────
+    proxy_value = compute_proxy_valuation(ltp, indicators, global_data.get("vix"), ad_ratio)
+    proxy_pe = {"pe": proxy_value["pe"], "label": proxy_value["label"]}
+    logging.info(f"Proxy PE ({underlying_symbol})={proxy_value['pe']} ({proxy_value['label']})")
+
+    # ── Synthetic MMI ─────────────────────────────────────────────────────────
+    mmi = compute_mmi(global_data.get("vix"), indicators.get("rsi_value", 50.0), effective_pcr)
+    logging.info(
+        f"MMI ({underlying_symbol})={mmi['score']} ({mmi['label']}) "
+        f"[vix={global_data.get('vix')} rsi={indicators.get('rsi_value', 50.0):.1f} pcr={effective_pcr:.3f}]"
+    )
+
+    # ── PCR zone — from marketService.ts exact thresholds ─────────────────────
+    if effective_pcr >= 1.6:
+        pcr_zone = "Overbought"
+    elif effective_pcr >= 1.0:
+        pcr_zone = "Bullish"
+    elif effective_pcr > 0.7:
+        pcr_zone = "Neutral"
+    else:
+        pcr_zone = "Bearish"
+
+    return {
+        "mmi": {"score": mmi["score"], "label": mmi["label"]},
+        "advancesDeclines": {
+            "advances": breadth["advances"],
+            "declines": breadth["declines"],
+            "ratio": breadth["ratio"],
+            "label": None,
+        } if breadth is not None and breadth.get("advances") is not None else None,
+        "fiiLongShort": global_data.get("fiiLongShort"),
+        "fiiPositioning": global_data.get("fiiPositioning"),
+        "pcr": {
+            "value": round(effective_pcr, 3),
+            "zone": pcr_zone,
+        } if effective_pcr > 0 else None,
+        "straddleIv": {
+            "elevated": straddle_iv["percentAboveAvg"] is not None and straddle_iv["percentAboveAvg"] > 30,
+            "percentAboveAvg": straddle_iv["percentAboveAvg"],
+        },
+        "niftyPe": proxy_pe,
+        "vix": global_data.get("vix"),
+        "giftNifty": gift_nifty,
+        "supportWall": support_wall,
+        "resistanceWall": resistance_wall,
+        "maxPain": max_pain,
+        "newsAlerts": global_data.get("newsAlerts") or [],
+        "fetchedAt": __import__("datetime").datetime.utcnow().isoformat(),
+    }
+
+
+# ── fetchMarket ────────────────────────────────────────────────────────────────
+# Source: marketService.ts → fetchMarket
+def fetch_market(
+    token: str,
+    underlying_symbol: str = "NIFTY 50",
+    shared_breadth: Optional[dict] = None,
+    shared_global: Optional[dict] = None,
+) -> dict:
+    """
+    Returns the per-symbol market data bundle.
+    """
+    target_instrument_key = UNDERLYING_INSTRUMENT_KEYS.get(underlying_symbol, "NSE_INDEX|Nifty 50")
+    logging.debug(f"fetchMarket: {underlying_symbol} ({target_instrument_key})")
+
+    # ── Candles ───────────────────────────────────────────────────────────────
+    candles = fetch_candles_intraday(token, target_instrument_key, "1minute")
+    if candles:
+        logging.info(f"{underlying_symbol}: {len(candles)} candles loaded")
+    else:
+        logging.error(f"{underlying_symbol}: no candle data")
+
+    # ── Breadth (shared if already fetched for another symbol) ────────────────
+    breadth = shared_breadth if shared_breadth is not None else fetch_breadth(token)
+    if breadth:
+        logging.info(
+            f"Breadth: {breadth['advances']}↑ {breadth['declines']}↓ ratio={breadth['ratio']}"
+        )
+    else:
+        logging.error("Breadth fetch failed")
+
+    # ── Option Contracts + expiry candidates ──────────────────────────────────
+    contracts_data = fetch_option_contracts(token, target_instrument_key)
+    expiry_candidates = contracts_data.get("expiries", [])[:5]
+    contracts = contracts_data.get("data", [])
+
+    # ── Option Chain — try expiries in order, use first non-empty ─────────────
+    # Source: marketService.ts exact loop logic
+    option_chain = []
+    selected_expiry = None
+    for candidate in expiry_candidates:
+        chain = fetch_option_chain(token, target_instrument_key, candidate)
+        if chain:
+            option_chain = chain
+            selected_expiry = candidate
+            logging.info(f"{underlying_symbol}: {len(option_chain)} strikes (expiry: {candidate})")
+            break
+        else:
+            logging.warning(f"{underlying_symbol}: expiry {candidate} returned empty chain")
+
+    if not option_chain:
+        logging.error(f"{underlying_symbol}: no option chain loaded")
+
+    # ── Global Indices (shared if already fetched) ─────────────────────────────
+    if shared_global is not None:
+        global_result = shared_global
+    else:
+        global_result = fetch_global_indices(token)
+
+    global_indices = global_result.get("data", [])
+    gift_nifty = global_result.get("giftNifty")
+
+    global_sentiment = evaluate_global_sentiment(global_indices)
+    logging.info(f"Global sentiment: {global_sentiment}")
+
+    # ── V3 ────────────────────────────────────────────────────────────────────
+    # Source: marketService.ts → V3 computation block (exact)
+    v3 = "hold"
+    nifty_sentiment = "neutral"
+    pcr_zone = "neutral"
+
+    if breadth and breadth.get("advances") is not None:
+        nifty_sentiment = evaluate_nifty_sentiment_from_advance_count(breadth["advances"])
+
+    total_put_oi = sum(
+        (row.get("put_options", {}).get("market_data", {}).get("oi") or 0)
+        for row in option_chain
+    )
+    total_call_oi = sum(
+        (row.get("call_options", {}).get("market_data", {}).get("oi") or 0)
+        for row in option_chain
+    )
+    if total_call_oi > 0:
+        pcr_zone = evaluate_pcr(total_put_oi / total_call_oi)
+
+    if global_indices or breadth or total_call_oi > 0:
+        try:
+            v3 = get_v3_signal(global_sentiment, nifty_sentiment, pcr_zone)
+            logging.info(
+                f"V3={v3} | global={global_sentiment} | nifty={nifty_sentiment} | pcr={pcr_zone}"
+            )
+        except Exception as e:
+            logging.error(f"V3 compute failed: {e}")
+
+    lot_size = resolve_contract_lot_size(contracts, selected_expiry)
+
+    return {
+        "underlyingSymbol": underlying_symbol,
+        "candles": candles,
+        "optionChain": option_chain,
+        "lotSize": lot_size,
+        "expiry": selected_expiry,
+        "v3": v3,
+        "breadth": breadth,
+        "globalIndices": global_indices,
+        "giftNifty": gift_nifty,
+    }
+
+
+# ── fetchMarketForSymbols ──────────────────────────────────────────────────────
+# Source: marketService.ts → fetchMarketForSymbols
+def fetch_market_for_symbols(token: str, symbols: list) -> dict:
+    """
+    Fetches market data for all symbols.
+    Breadth and global indices are fetched once and shared — exact from source.
+    """
+    # Fetch shared resources once
+    shared_breadth = fetch_breadth(token)
+    shared_global = fetch_global_indices(token)
+
+    result = {}
+    for sym in symbols:
+        try:
+            result[sym] = fetch_market(
+                token,
+                underlying_symbol=sym,
+                shared_breadth=shared_breadth,
+                shared_global=shared_global,
+            )
+        except Exception as e:
+            logging.error(f"fetch_market failed for {sym}: {e}")
+    return result
