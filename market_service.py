@@ -147,37 +147,38 @@ def fetch_news(token: str, instrument_keys: str) -> list:
 def fetch_global_indices(token: str) -> dict:
     """
     Source: marketService.ts → fetchMarket → global indices block
-    Uses standard market-quote/quotes endpoint with GLOBAL_INDEX keys.
-    Returns: {data: [GlobalIndexItem], giftNifty: ...}
-    Each item has: {name, change_per} — compatible with evaluate_global_sentiment.
+    FIX: fetch each key individually — a single bad key causes HTTP 400 for the whole batch.
     """
-    try:
-        keys = ",".join(GLOBAL_QUOTE_KEYS.keys())
-        url = f"{UPSTOX_API_BASE}/market-quote/quotes"
-        resp = requests.get(
-            url,
-            params={"instrument_key": keys},
-            headers=_headers(token),
-            timeout=10,
-        )
-        if resp.status_code != 200:
-            logging.warning(f"global indices HTTP {resp.status_code}")
-            return {"data": [], "giftNifty": None}
+    items      = []
+    gift_nifty = None
 
-        raw = resp.json().get("data", {})
-        items = []
-        gift_nifty = None
+    for instrument_key, friendly_name in GLOBAL_QUOTE_KEYS.items():
+        try:
+            url  = f"{UPSTOX_API_BASE}/market-quote/quotes"
+            resp = requests.get(
+                url,
+                params={"instrument_key": instrument_key},
+                headers=_headers(token),
+                timeout=8,
+            )
+            if resp.status_code != 200:
+                logging.debug(f"global key {instrument_key} HTTP {resp.status_code} — skipping")
+                continue
 
-        for instrument_key, friendly_name in GLOBAL_QUOTE_KEYS.items():
-            # Upstox returns keys with ":" instead of "|"
+            raw         = resp.json().get("data", {})
             response_key = instrument_key.replace("|", ":")
-            quote = raw.get(response_key)
+            quote       = raw.get(response_key)
+            if not quote:
+                # Upstox sometimes returns the key differently — try first available key
+                if raw:
+                    quote = next(iter(raw.values()))
             if not quote:
                 continue
-            last_price  = quote.get("last_price", 0) or 0
-            ohlc        = quote.get("ohlc", {}) or {}
-            prev_close  = ohlc.get("close", 0) or 0
-            change_per  = (
+
+            last_price = quote.get("last_price", 0) or 0
+            ohlc       = quote.get("ohlc", {}) or {}
+            prev_close = ohlc.get("close", 0) or 0
+            change_per = (
                 round(((last_price - prev_close) / prev_close) * 100, 2)
                 if prev_close > 0 else 0.0
             )
@@ -190,12 +191,16 @@ def fetch_global_indices(token: str) -> dict:
             if friendly_name == "GIFT NIFTY":
                 gift_nifty = last_price
 
-        return {"data": items, "giftNifty": gift_nifty}
+        except Exception as e:
+            logging.debug(f"global key {instrument_key} error: {e} — skipping")
+            continue
 
-    except Exception as e:
-        logging.error(f"fetch_global_indices error: {e}")
-        return {"data": [], "giftNifty": None}
+    if items:
+        logging.info(f"Global indices: {len(items)}/{len(GLOBAL_QUOTE_KEYS)} keys resolved")
+    else:
+        logging.warning("Global indices: all keys failed — global sentiment will be neutral")
 
+    return {"data": items, "giftNifty": gift_nifty}
 # ── fetch Candles ──────────────────────────────────────────────────────────────
 # FIX #3: Use urllib.parse.quote to encode BOTH "|" and spaces in instrument key.
 # Original code only replaced "|" but left space in "Nifty 50" unencoded → 404.
