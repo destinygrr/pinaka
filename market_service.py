@@ -208,17 +208,27 @@ def fetch_candles_intraday(token: str, instrument_key: str, interval: str = "1mi
     """
     Source: marketService.ts → fetchMarket → API_MARKET_CANDLES_INTRADAY
     GET /v2/historical-candle/intraday/{instrument_key}/{interval}
-    Returns list of candles: [timestamp, open, high, low, close, volume, oi?]
     """
     try:
-        # safe="" encodes ALL special characters including "|" and " "
         encoded_key = urllib.parse.quote(instrument_key, safe="")
-        url = f"{UPSTOX_API_BASE}/historical-candle/intraday/{encoded_key}/{interval}"
-        resp = requests.get(url, headers=_headers(token), timeout=10)
+        url         = f"{UPSTOX_API_BASE}/historical-candle/intraday/{encoded_key}/{interval}"
+        resp        = requests.get(url, headers=_headers(token), timeout=10)
+
         if resp.status_code != 200:
-            logging.warning(f"candles HTTP {resp.status_code}: {resp.text[:200]}")
+            logging.warning(f"candles HTTP {resp.status_code}: {resp.text[:300]}")
             return []
-        return resp.json().get("data", {}).get("candles") or []
+
+        body    = resp.json()
+        candles = body.get("data", {}).get("candles") or []
+
+        if not candles:
+            logging.warning(
+                f"Candles 200 but empty — "
+                f"top-level keys: {list(body.keys())} | "
+                f"data keys: {list(body.get('data', {}).keys()) if isinstance(body.get('data'), dict) else type(body.get('data')).__name__}"
+            )
+        return candles
+
     except Exception as e:
         logging.error(f"fetch_candles_intraday error: {e}")
         return []
