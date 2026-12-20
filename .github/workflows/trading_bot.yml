@@ -1,4 +1,26 @@
-      - run: python main.py
+name: PINAKA - Algo Trade Bot
+
+on:
+  workflow_dispatch:
+
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 380
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run trading bot
+        run: python main.py
         env:
           UPSTOX_API_KEY:     ${{ secrets.UPSTOX_API_KEY }}
           UPSTOX_API_SECRET:  ${{ secrets.UPSTOX_API_SECRET }}
