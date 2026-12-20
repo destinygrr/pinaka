@@ -249,14 +249,32 @@ def fetch_breadth(token: str) -> Optional[dict]:
         advances = 0
         declines = 0
 
+        # Debug: log first quote structure once to verify field names
+        if data:
+            first_key   = next(iter(data))
+            first_quote = data[first_key]
+            logging.debug(
+                f"Sample breadth quote fields: "
+                f"last_price={first_quote.get('last_price')} "
+                f"ohlc={first_quote.get('ohlc')} "
+                f"close={first_quote.get('close')} "
+                f"net_change={first_quote.get('net_change')}"
+            )
+
         for key in data:
-            quote = data[key]
+            quote      = data[key]
             last_price = quote.get("last_price", 0) or 0
-            # FIX: prev day close is under ohlc.close, NOT top-level close
-            prev_close = (quote.get("ohlc") or {}).get("close", 0) or 0
+
+            # Try ohlc.close first; fall back to top-level close; then net_change
+            ohlc       = quote.get("ohlc") or {}
+            prev_close = ohlc.get("close", 0) or 0
             if prev_close == 0:
-                # skip if no valid previous close — avoids false advance count
+                prev_close = quote.get("close", 0) or 0
+
+            if prev_close == 0:
+                # Cannot determine direction without prev close — skip
                 continue
+
             if last_price > prev_close:
                 advances += 1
             elif last_price < prev_close:
