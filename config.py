@@ -1,140 +1,72 @@
-# ─── config.py ────────────────────────────────────────────────────────────────
-# All values taken verbatim from:
-#   packages/shared/src/constants.ts   (Option A — user confirmed)
-#   packages/shared/src/types.ts
-#   app/client/src/lib/constants.ts
-# No assumptions. No additions.
+# config.py
 import os
 
-# ── Execution ──────────────────────────────────────────────────────────────────
+# ─── Mode ────────────────────────────────────────────────────────────────────
 PAPER_TRADE = os.getenv("PAPER_TRADE", "true").lower() == "true"
-UPSTOX_API_KEY = os.getenv("UPSTOX_API_KEY", "")
-UPSTOX_API_SECRET = os.getenv("UPSTOX_API_SECRET", "")
-UPSTOX_TOKEN = os.getenv("UPSTOX_TOKEN", "")  # This is the Access Token
-REDIRECT_URI = os.getenv("REDIRECT_URI", "http://localhost:8080") # Default for Upstox apps
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-# ── Upstox Base URL (from orderGateway.ts constructor default) ─────────────────
-UPSTOX_API_BASE = "https://api.upstox.com/v2"
+# ─── Underlying ──────────────────────────────────────────────────────────────
+UNDERLYING_MODE = "NIFTY 50"
 
-# ── Strategy Config — Option A from constants.ts ───────────────────────────────
-UNDERLYING_MODE: str = "NIFTY 50"
-MULTI_SYMBOL_EXECUTION_MODE: str = "independent"
-STRONG_THRESHOLD: int = 14
-MODERATE_THRESHOLD: int = 10
-STRONG_GAP: int = 6
-MODERATE_GAP: int = 3
-MAX_PROFIT_PCT: float = 20.0
-MAX_LOSS_PCT: float = 15.0
-MAX_TRADES_PER_DAY: int = 5
-LAST_ENTRY_TIME: str = "15:15"
-POLLING_INTERVAL_SEC: int = 60
-MIN_CONFIDENCE: str = "moderate"
-OTM_SKIP: int = 0
-EXECUTION_MODE: str = "paper" if PAPER_TRADE else "live"
-TRADE_TYPE: str = "buying"
-BRENT_CRUDE_EXTREME_THRESHOLD: float = 90.0
-BRENT_CRUDE_OVERHANG_THRESHOLD: float = 85.0
-EXIT_COOLDOWN_SEC: int = 60
-
-# ── Instrument Keys — from packages/shared/src/types.ts ───────────────────────
-UNDERLYING_INSTRUMENT_KEYS: dict = {
+UNDERLYING_INSTRUMENT_KEYS = {
     "NIFTY 50":  "NSE_INDEX|Nifty 50",
     "BANKNIFTY": "NSE_INDEX|Nifty Bank",
     "FINNIFTY":  "NSE_INDEX|Nifty Fin Service",
 }
-VIX_INSTRUMENT_KEY: str = "NSE_INDEX|India VIX"
 
-# ── String Constants — from packages/shared/src/constants.ts ──────────────────
-SIGNAL_BUY = "Buy"
-SIGNAL_SELL = "Sell"
-SIGNAL_HOLD = "Hold"
-SIGNAL_BUY_CE = "BUY_CE"
-SIGNAL_BUY_PE = "BUY_PE"
-SIGNAL_NO_TRADE = "NO_TRADE"
-SIGNAL_WAIT = "WAIT"
-ORDER_TYPE_BUY = "buy"
-ORDER_TYPE_SELL = "sell"
-ORDER_TYPE_HOLD = "hold"
-CONFIDENCE_STRONG = "strong"
-CONFIDENCE_MODERATE = "moderate"
-CONFIDENCE_WEAK = "weak"
-CONFIDENCE_NONE = "none"
-POSITION_SIZE_FULL = "full"
-POSITION_SIZE_HALF = "half"
-POSITION_SIZE_NONE = "none"
-TRADE_TYPE_BUYING = "buying"
-TRADE_TYPE_SELLING = "selling"
-TRADE_TYPE_BOTH = "both"
-EXECUTION_MODE_PAPER = "paper"
-EXECUTION_MODE_LIVE = "live"
-LEG_DIRECTION_CE = "CE"
-LEG_DIRECTION_PE = "PE"
+VIX_INSTRUMENT_KEY = "NSE_INDEX|India VIX"
+BRENT_CRUDE_KEY    = "GLOBAL_INDICATOR|Oil (Brent)"
 
-# ── Paper Trading — from packages/shared/src/constants.ts ─────────────────────
-DEFAULT_INITIAL_PAPER_BALANCE: int = 10_000_000   # paise = ₹1,00,000
+# ─── Lot sizes ───────────────────────────────────────────────────────────────
+LOT_SIZES = {
+    "NIFTY 50":    65,
+    "BANKNIFTY":   30,
+    "FINNIFTY":    60,
+    "MIDCPNIFTY": 120,
+}
 
-# ── FII Data Key — from marketService.ts ──────────────────────────────────────
-MARKET_DATA_NSE_FO_INDEX_FUTURES = "NSE_FO|INDEX_FUTURES"
-MARKET_DATA_NSE_EQ_CASH = "NSE_EQ|CASH"
+# ─── Strategy constants (Option A from constants.ts) ─────────────────────────
+MAX_TRADES_PER_DAY              = 3        # max 3 trades per session
+MAX_PROFIT_PCT                  = 20.0
+MAX_LOSS_PCT                    = 15.0
+LAST_ENTRY_TIME                 = "15:15"
+POLLING_INTERVAL_SEC            = 60
+MIN_CONFIDENCE                  = "moderate"
+OTM_SKIP                        = 0
+TRADE_TYPE                      = "buying"
 
-# ── globalNiftyMapping — from packages/shared/src/types.ts ────────────────────
-GLOBAL_NIFTY_MAPPING = [
-    {"globalSentiment": "bearish",  "marketSentiment": "very bullish",  "canTrade": 0},
-    {"globalSentiment": "bearish",  "marketSentiment": "bullish",        "canTrade": 0},
-    {"globalSentiment": "bearish",  "marketSentiment": "neutral",        "canTrade": 1},
-    {"globalSentiment": "bearish",  "marketSentiment": "bearish",        "canTrade": 1},
-    {"globalSentiment": "bearish",  "marketSentiment": "very bearish",   "canTrade": 1},
-    {"globalSentiment": "neutral",  "marketSentiment": "very bullish",   "canTrade": 1},
-    {"globalSentiment": "neutral",  "marketSentiment": "bullish",        "canTrade": 1},
-    {"globalSentiment": "neutral",  "marketSentiment": "neutral",        "canTrade": 1},
-    {"globalSentiment": "neutral",  "marketSentiment": "bearish",        "canTrade": 1},
-    {"globalSentiment": "neutral",  "marketSentiment": "very bearish",   "canTrade": 1},
-    {"globalSentiment": "bullish",  "marketSentiment": "very bullish",   "canTrade": 1},
-    {"globalSentiment": "bullish",  "marketSentiment": "bullish",        "canTrade": 1},
-    {"globalSentiment": "bullish",  "marketSentiment": "neutral",        "canTrade": 1},
-    {"globalSentiment": "bullish",  "marketSentiment": "bearish",        "canTrade": 0},
-    {"globalSentiment": "bullish",  "marketSentiment": "very bearish",   "canTrade": 0},
-]
+BRENT_CRUDE_EXTREME_THRESHOLD   = 90
+BRENT_CRUDE_OVERHANG_THRESHOLD  = 85
 
-# ── marketStrategyMapping — from packages/shared/src/types.ts ─────────────────
-MARKET_STRATEGY_MAPPING = [
-    {"marketSentiment": "very bullish",  "putCallRatio": "overbought", "orderType": "buy"},
-    {"marketSentiment": "bullish",       "putCallRatio": "overbought", "orderType": "buy"},
-    {"marketSentiment": "neutral",       "putCallRatio": "overbought", "orderType": "buy"},
-    {"marketSentiment": "bearish",       "putCallRatio": "overbought", "orderType": "buy"},
-    {"marketSentiment": "very bearish",  "putCallRatio": "overbought", "orderType": "buy"},
-    {"marketSentiment": "very bullish",  "putCallRatio": "buy",        "orderType": "buy"},
-    {"marketSentiment": "bullish",       "putCallRatio": "buy",        "orderType": "buy"},
-    {"marketSentiment": "neutral",       "putCallRatio": "buy",        "orderType": "buy"},
-    {"marketSentiment": "bearish",       "putCallRatio": "buy",        "orderType": "buy"},
-    {"marketSentiment": "very bearish",  "putCallRatio": "buy",        "orderType": "buy"},
-    {"marketSentiment": "very bullish",  "putCallRatio": "neutral",    "orderType": "buy"},
-    {"marketSentiment": "bullish",       "putCallRatio": "neutral",    "orderType": "buy"},
-    {"marketSentiment": "neutral",       "putCallRatio": "neutral",    "orderType": "hold"},
-    {"marketSentiment": "bearish",       "putCallRatio": "neutral",    "orderType": "sell"},
-    {"marketSentiment": "very bearish",  "putCallRatio": "neutral",    "orderType": "sell"},
-    {"marketSentiment": "very bullish",  "putCallRatio": "sell",       "orderType": None},
-    {"marketSentiment": "bullish",       "putCallRatio": "sell",       "orderType": None},
-    {"marketSentiment": "neutral",       "putCallRatio": "sell",       "orderType": "sell"},
-    {"marketSentiment": "bearish",       "putCallRatio": "sell",       "orderType": "sell"},
-    {"marketSentiment": "very bearish",  "putCallRatio": "sell",       "orderType": "sell"},
-    {"marketSentiment": "very bullish",  "putCallRatio": "oversold",   "orderType": "buy"},
-    {"marketSentiment": "bullish",       "putCallRatio": "oversold",   "orderType": "buy"},
-    {"marketSentiment": "neutral",       "putCallRatio": "oversold",   "orderType": "buy"},
-    {"marketSentiment": "bearish",       "putCallRatio": "oversold",   "orderType": "buy"},
-    {"marketSentiment": "very bearish",  "putCallRatio": "oversold",   "orderType": "buy"},
-]
+EXIT_COOLDOWN_SEC               = 60
+STRONG_THRESHOLD                = 14
+MODERATE_THRESHOLD              = 10
+STRONG_GAP                      = 6
+MODERATE_GAP                    = 3
 
-# ── SKIP_SYMBOLS — from types.ts ───────────────────────────────────────────────
-SKIP_SYMBOLS = []
+# Trail SL — fixed ₹1,150 per lot (₹2,300 for 2 lots)
+# Premium trigger = entry + (1150 / lot_size) — same price gap always
+# Total MTM trigger scales with number of lots automatically
+TRAIL_SL_MTM_PER_LOT_INR        = 1150
 
-# ── Nifty 50 constituent instrument keys for breadth calculation ───────────────
-# Used to compute advances/declines via Upstox market-quote
-# Format: NSE_EQ|ISIN  — standard Upstox equity instrument key format
-# Source: Official NSE Indices constituent list (Nifty 50)
-# Composition as of late 2026 (50 constituents)
+# ─── Scoring cap ─────────────────────────────────────────────────────────────
+SCORE_MAX = 27
+
+# ─── Paper trade ─────────────────────────────────────────────────────────────
+DEFAULT_INITIAL_PAPER_BALANCE   = 10_000_000   # paise = ₹1,00,000
+
+# ─── Global quote keys ───────────────────────────────────────────────────────
+GLOBAL_QUOTE_KEYS = {
+    "GLOBAL_INDEX|DOW JONES":       "DOW JONES",
+    "GLOBAL_INDEX|S&P":             "S&P 500",
+    "GLOBAL_INDEX|NIKKEI 225":      "NIKKEI",
+    "GLOBAL_INDEX|HANG SENG":       "HANG SENG",
+    "GLOBAL_INDEX|FTSE 100":        "FTSE 100",
+    "GLOBAL_INDEX|SGX NIFTY":       "GIFT NIFTY",
+    "GLOBAL_INDICATOR|Oil (Brent)": "BRENT OIL",
+    "GLOBAL_INDICATOR|USD INR":     "USD/INR",
+}
+
+# ─── Nifty 50 constituents (breadth) ─────────────────────────────────────────
 NIFTY50_INSTRUMENT_KEYS = [
     "NSE_EQ|INE423A01024",   # Adani Enterprises
     "NSE_EQ|INE742F01042",   # Adani Ports & SEZ
@@ -179,7 +111,7 @@ NIFTY50_INSTRUMENT_KEYS = [
     "NSE_EQ|INE044A01036",   # Sun Pharmaceutical Industries
     "NSE_EQ|INE467B01029",   # TCS
     "NSE_EQ|INE192R01011",   # Tata Consumer Products
-    "NSE_EQ|INE155A01022",   # Tata Motors Passenger Vehicles (TMPV)
+    "NSE_EQ|INE155A01022",   # Tata Motors
     "NSE_EQ|INE081A01020",   # Tata Steel
     "NSE_EQ|INE669C01036",   # Tech Mahindra
     "NSE_EQ|INE280A01028",   # Titan Company
@@ -187,8 +119,19 @@ NIFTY50_INSTRUMENT_KEYS = [
     "NSE_EQ|INE481G01011",   # UltraTech Cement
     "NSE_EQ|INE075A01022",   # Wipro
 ]
-# ── Session Timing (IST) ───────────────────────────────────────────────────────
-WARMUP_START_H, WARMUP_START_M = 9, 0
-MARKET_OPEN_H,  MARKET_OPEN_M  = 9, 15
-MARKET_CLOSE_H, MARKET_CLOSE_M = 15, 15
-IST_TIMEZONE = "Asia/Kolkata"
+
+# ─── VRD fallback defaults ────────────────────────────────────────────────────
+VRD_FALLBACK = {
+    "mmi":                    45.0,
+    "advances":               30,
+    "declines":               20,
+    "ad_ratio":               1.5,
+    "fii_long_pct":           58.0,
+    "fii_short_pct":          42.0,
+    "fii_short_trend":        "Rising",
+    "fii_net_position":       450.0,
+    "consecutive_short_days": 0,
+    "straddle_iv_above_avg":  0.0,
+    "nifty_pe":               21.5,
+    "vix":                    14.2,
+}
