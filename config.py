@@ -7,38 +7,44 @@
 import os
 
 # ── Execution ──────────────────────────────────────────────────────────────────
-PAPER_TRADE = os.getenv("PAPER_TRADE", "true").lower() == "true"
-UPSTOX_API_KEY = os.getenv("UPSTOX_API_KEY", "")
-UPSTOX_API_SECRET = os.getenv("UPSTOX_API_SECRET", "")
-UPSTOX_TOKEN = os.getenv("UPSTOX_TOKEN", "")  # This is the Access Token
-REDIRECT_URI = os.getenv("REDIRECT_URI", "http://localhost:8080") # Default for Upstox apps
+PAPER_TRADE        = os.getenv("PAPER_TRADE", "true").lower() == "true"
+UPSTOX_API_KEY     = os.getenv("UPSTOX_API_KEY", "")
+UPSTOX_API_SECRET  = os.getenv("UPSTOX_API_SECRET", "")
+UPSTOX_TOKEN       = os.getenv("UPSTOX_TOKEN", "")   # Access Token
+REDIRECT_URI       = os.getenv("REDIRECT_URI", "http://localhost:8080")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
 
-# ── Upstox Base URL (from orderGateway.ts constructor default) ─────────────────
+# ── Upstox Base URL ────────────────────────────────────────────────────────────
 UPSTOX_API_BASE = "https://api.upstox.com/v2"
 
 # ── Strategy Config — Option A from constants.ts ───────────────────────────────
-UNDERLYING_MODE: str = "NIFTY 50"
-MULTI_SYMBOL_EXECUTION_MODE: str = "independent"
-STRONG_THRESHOLD: int = 14
-MODERATE_THRESHOLD: int = 10
-STRONG_GAP: int = 6
-MODERATE_GAP: int = 3
-MAX_PROFIT_PCT: float = 20.0
-MAX_LOSS_PCT: float = 15.0
-MAX_TRADES_PER_DAY: int = 5
-LAST_ENTRY_TIME: str = "15:15"
-POLLING_INTERVAL_SEC: int = 60
-MIN_CONFIDENCE: str = "moderate"
-OTM_SKIP: int = 0
-EXECUTION_MODE: str = "paper" if PAPER_TRADE else "live"
-TRADE_TYPE: str = "buying"
+UNDERLYING_MODE:               str   = "NIFTY 50"
+MULTI_SYMBOL_EXECUTION_MODE:   str   = "independent"
+STRONG_THRESHOLD:              int   = 14
+MODERATE_THRESHOLD:            int   = 10
+STRONG_GAP:                    int   = 6
+MODERATE_GAP:                  int   = 3
+MAX_PROFIT_PCT:                float = 20.0
+MAX_LOSS_PCT:                  float = 15.0
+MAX_TRADES_PER_DAY:            int   = 3          # ← changed from 5
+LAST_ENTRY_TIME:               str   = "15:15"
+POLLING_INTERVAL_SEC:          int   = 60
+MIN_CONFIDENCE:                str   = "moderate"
+OTM_SKIP:                      int   = 0
+EXECUTION_MODE:                str   = "paper" if PAPER_TRADE else "live"
+TRADE_TYPE:                    str   = "buying"
 BRENT_CRUDE_EXTREME_THRESHOLD: float = 90.0
-BRENT_CRUDE_OVERHANG_THRESHOLD: float = 85.0
-EXIT_COOLDOWN_SEC: int = 60
+BRENT_CRUDE_OVERHANG_THRESHOLD:float = 85.0
+EXIT_COOLDOWN_SEC:             int   = 60
 
-# ── Instrument Keys — from packages/shared/src/types.ts ───────────────────────
+# ── Trail SL — ₹1,150 per lot (₹2,300 for 2 lots / strong signal) ─────────────
+# Premium trigger  = entry_premium + (TRAIL_SL_MTM_PER_LOT_INR / lot_size)
+# Total MTM target = TRAIL_SL_MTM_PER_LOT_INR × num_lots
+# Same premium gap always; total MTM scales with position size automatically.
+TRAIL_SL_MTM_PER_LOT_INR:     int   = 1150
+
+# ── Instrument Keys ────────────────────────────────────────────────────────────
 UNDERLYING_INSTRUMENT_KEYS: dict = {
     "NIFTY 50":  "NSE_INDEX|Nifty 50",
     "BANKNIFTY": "NSE_INDEX|Nifty Bank",
@@ -46,40 +52,46 @@ UNDERLYING_INSTRUMENT_KEYS: dict = {
 }
 VIX_INSTRUMENT_KEY: str = "NSE_INDEX|India VIX"
 
-# ── String Constants — from packages/shared/src/constants.ts ──────────────────
-SIGNAL_BUY = "Buy"
-SIGNAL_SELL = "Sell"
-SIGNAL_HOLD = "Hold"
-SIGNAL_BUY_CE = "BUY_CE"
-SIGNAL_BUY_PE = "BUY_PE"
+# ── String Constants ───────────────────────────────────────────────────────────
+SIGNAL_BUY      = "Buy"
+SIGNAL_SELL     = "Sell"
+SIGNAL_HOLD     = "Hold"
+SIGNAL_BUY_CE   = "BUY_CE"
+SIGNAL_BUY_PE   = "BUY_PE"
 SIGNAL_NO_TRADE = "NO_TRADE"
-SIGNAL_WAIT = "WAIT"
-ORDER_TYPE_BUY = "buy"
+SIGNAL_WAIT     = "WAIT"
+
+ORDER_TYPE_BUY  = "buy"
 ORDER_TYPE_SELL = "sell"
 ORDER_TYPE_HOLD = "hold"
-CONFIDENCE_STRONG = "strong"
+
+CONFIDENCE_STRONG   = "strong"
 CONFIDENCE_MODERATE = "moderate"
-CONFIDENCE_WEAK = "weak"
-CONFIDENCE_NONE = "none"
+CONFIDENCE_WEAK     = "weak"
+CONFIDENCE_NONE     = "none"
+
 POSITION_SIZE_FULL = "full"
 POSITION_SIZE_HALF = "half"
 POSITION_SIZE_NONE = "none"
-TRADE_TYPE_BUYING = "buying"
+
+TRADE_TYPE_BUYING  = "buying"
 TRADE_TYPE_SELLING = "selling"
-TRADE_TYPE_BOTH = "both"
+TRADE_TYPE_BOTH    = "both"
+
 EXECUTION_MODE_PAPER = "paper"
-EXECUTION_MODE_LIVE = "live"
+EXECUTION_MODE_LIVE  = "live"
+
 LEG_DIRECTION_CE = "CE"
 LEG_DIRECTION_PE = "PE"
 
-# ── Paper Trading — from packages/shared/src/constants.ts ─────────────────────
+# ── Paper Trading ──────────────────────────────────────────────────────────────
 DEFAULT_INITIAL_PAPER_BALANCE: int = 10_000_000   # paise = ₹1,00,000
 
-# ── FII Data Key — from marketService.ts ──────────────────────────────────────
+# ── FII Data Keys ──────────────────────────────────────────────────────────────
 MARKET_DATA_NSE_FO_INDEX_FUTURES = "NSE_FO|INDEX_FUTURES"
-MARKET_DATA_NSE_EQ_CASH = "NSE_EQ|CASH"
+MARKET_DATA_NSE_EQ_CASH          = "NSE_EQ|CASH"
 
-# ── globalNiftyMapping — from packages/shared/src/types.ts ────────────────────
+# ── globalNiftyMapping ────────────────────────────────────────────────────────
 GLOBAL_NIFTY_MAPPING = [
     {"globalSentiment": "bearish",  "marketSentiment": "very bullish",  "canTrade": 0},
     {"globalSentiment": "bearish",  "marketSentiment": "bullish",        "canTrade": 0},
@@ -98,7 +110,7 @@ GLOBAL_NIFTY_MAPPING = [
     {"globalSentiment": "bullish",  "marketSentiment": "very bearish",   "canTrade": 0},
 ]
 
-# ── marketStrategyMapping — from packages/shared/src/types.ts ─────────────────
+# ── marketStrategyMapping ─────────────────────────────────────────────────────
 MARKET_STRATEGY_MAPPING = [
     {"marketSentiment": "very bullish",  "putCallRatio": "overbought", "orderType": "buy"},
     {"marketSentiment": "bullish",       "putCallRatio": "overbought", "orderType": "buy"},
@@ -127,14 +139,10 @@ MARKET_STRATEGY_MAPPING = [
     {"marketSentiment": "very bearish",  "putCallRatio": "oversold",   "orderType": "buy"},
 ]
 
-# ── SKIP_SYMBOLS — from types.ts ───────────────────────────────────────────────
+# ── SKIP_SYMBOLS ───────────────────────────────────────────────────────────────
 SKIP_SYMBOLS = []
 
 # ── Nifty 50 constituent instrument keys for breadth calculation ───────────────
-# Used to compute advances/declines via Upstox market-quote
-# Format: NSE_EQ|ISIN  — standard Upstox equity instrument key format
-# Source: Official NSE Indices constituent list (Nifty 50)
-# Composition as of late 2026 (50 constituents)
 NIFTY50_INSTRUMENT_KEYS = [
     "NSE_EQ|INE423A01024",   # Adani Enterprises
     "NSE_EQ|INE742F01042",   # Adani Ports & SEZ
