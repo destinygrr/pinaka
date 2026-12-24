@@ -181,6 +181,26 @@ def get_candle_close(candle) -> float:
     return 0.0
 
 
+def get_candle_time(candle) -> str:
+    """Read timestamp from a candle in dict or Upstox array form."""
+    if isinstance(candle, dict):
+        return str(candle.get("time") or candle.get("timestamp") or "")
+    if isinstance(candle, (list, tuple)) and candle:
+        return str(candle[0] or "")
+    return ""
+
+
+def get_latest_candle_close(candles) -> float:
+    """Close price of the newest candle by timestamp (order-safe)."""
+    if not candles:
+        return 0.0
+    try:
+        latest = max(candles, key=get_candle_time)
+    except Exception:
+        latest = candles[-1]
+    return get_candle_close(latest)
+
+
 def compute_pnl_pct(position: dict, current_price: float) -> float:
     entry_price = position.get("entryPrice", 0)
     if entry_price == 0:
@@ -519,9 +539,9 @@ def run_tick(
                     )
                     break
 
-        # Spot price from last candle close
+        # Spot price from newest candle close (Upstox sends candles newest-first)
         candles    = sym_market.get("candles", [])
-        spot_price = get_candle_close(candles[-1]) if candles else 0.0
+        spot_price = get_latest_candle_close(candles)
 
         logging.info(
             f"[{sym}] placing BUY {direction} {instrument_key} "
