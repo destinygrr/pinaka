@@ -172,6 +172,15 @@ def run_warmup(order_gateway: OrderGateway, user_id: str):
     logging.info("=== WARMUP COMPLETE — ENTERING ACTIVE LOOP ===")
 
 
+def get_candle_close(candle) -> float:
+    """Read close price from a candle in dict or Upstox array form."""
+    if isinstance(candle, dict):
+        return float(candle.get("close", 0) or 0)
+    if isinstance(candle, (list, tuple)) and len(candle) > 4:
+        return float(candle[4] or 0)
+    return 0.0
+
+
 def compute_pnl_pct(position: dict, current_price: float) -> float:
     entry_price = position.get("entryPrice", 0)
     if entry_price == 0:
@@ -512,7 +521,7 @@ def run_tick(
 
         # Spot price from last candle close
         candles    = sym_market.get("candles", [])
-        spot_price = float(candles[-1].get("close", 0)) if candles else 0.0
+        spot_price = get_candle_close(candles[-1]) if candles else 0.0
 
         logging.info(
             f"[{sym}] placing BUY {direction} {instrument_key} "
