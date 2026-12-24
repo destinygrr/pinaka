@@ -5,6 +5,7 @@ import requests
 import logging
 import urllib.parse
 import datetime
+import time
 from typing import Optional
 from config import (
     UPSTOX_API_BASE,
@@ -51,6 +52,42 @@ def _headers(token: str) -> dict:
         "Authorization": f"Bearer {token}",
     }
 
+# ── HTTP helper with retry ────────────────────────────────────────────────────
+# Upstox drops connections intermittently (ConnectionResetError 104).
+# Retry each GET up to 3 times with a short backoff.
+RETRY_ATTEMPTS    = 3
+RETRY_BACKOFF_SEC = 0.75
+RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
+
+def _get(token: str, url: str, params: Optional[dict] = None, timeout: int = 10):
+    """GET with retry on connection errors and temporary server errors."""
+    last_err = None
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            resp = requests.get(
+                url,
+                params=params,
+                headers=_headers(token),
+                timeout=timeout,
+            )
+            if resp.status_code in RETRY_STATUS_CODES and attempt < RETRY_ATTEMPTS:
+                last_err = f"HTTP {resp.status_code}"
+                logging.debug(f"GET {url} -> {last_err}; retry {attempt}/{RETRY_ATTEMPTS}")
+                time.sleep(RETRY_BACKOFF_SEC * attempt)
+                continue
+            return resp
+        except requests.exceptions.RequestException as e:
+            last_err = e
+            if attempt < RETRY_ATTEMPTS:
+                logging.debug(f"GET {url} error: {e}; retry {attempt}/{RETRY_ATTEMPTS}")
+                time.sleep(RETRY_BACKOFF_SEC * attempt)
+                continue
+    if isinstance(last_err, Exception):
+        raise last_err
+    raise requests.exceptions.RetryError(
+        f"GET {url} failed after {RETRY_ATTEMPTS} attempts: {last_err}"
+    )
+
 def _ist_today() -> str:
     """Today's date in IST as YYYY-MM-DD."""
     ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -64,10 +101,10 @@ def fetch_vix(token: str) -> Optional[float]:
     """
     try:
         url = f"{UPSTOX_API_BASE}/market-quote/quotes"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"instrument_key": VIX_INSTRUMENT_KEY},
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -88,10 +125,10 @@ def fetch_fii(token: str) -> Optional[dict]:
     """
     try:
         url = f"{UPSTOX_API_BASE}/market/fii"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"data_type": MARKET_DATA_NSE_FO_INDEX_FUTURES, "interval": "1D"},
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -110,10 +147,10 @@ def fetch_dii(token: str) -> Optional[dict]:
     """
     try:
         url = f"{UPSTOX_API_BASE}/market/dii"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"data_type": MARKET_DATA_NSE_EQ_CASH, "interval": "1D"},
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -132,10 +169,10 @@ def fetch_news(token: str, instrument_keys: str) -> list:
     """
     try:
         url = f"{UPSTOX_API_BASE}/news"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"category": "instrument_keys", "instrument_keys": instrument_keys},
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -159,10 +196,10 @@ def fetch_global_indices(token: str) -> dict:
     for instrument_key, friendly_name in GLOBAL_QUOTE_KEYS.items():
         try:
             url  = f"{UPSTOX_API_BASE}/market-quote/quotes"
-            resp = requests.get(
+            resp = _get(
+                token,
                 url,
                 params={"instrument_key": instrument_key},
-                headers=_headers(token),
                 timeout=8,
             )
             if resp.status_code != 200:
@@ -196,13 +233,26 @@ def fetch_global_indices(token: str) -> dict:
             continue
 
     if items:
-        logging.info(f"Global indices: {len(items)}/{len(GLOBAL_QUOTE_KEYS)} keys resolved")
+        resolved = {item["name"] for item in items}
+        missing  = [name for name in GLOBAL_QUOTE_KEYS.values() if name not in resolved]
+        msg = f"Global indices: {len(items)}/{len(GLOBAL_QUOTE_KEYS)} keys resolved"
+        if missing:
+            msg += f" (missing: {', '.join(missing)})"
+        logging.info(msg)
     else:
         logging.warning("Global indices: all keys failed — global sentiment will be neutral")
 
     return {"data": items, "giftNifty": gift_nifty}
 
 # ── fetch Candles ──────────────────────────────────────────────────────────────
+def _candle_time(candle) -> str:
+    """Timestamp string of a candle in dict or Upstox array form."""
+    if isinstance(candle, dict):
+        return str(candle.get("time") or candle.get("timestamp") or "")
+    if isinstance(candle, (list, tuple)) and candle:
+        return str(candle[0] or "")
+    return ""
+
 def fetch_candles_intraday(token: str, instrument_key: str, interval: str = "1minute") -> list:
     """
     Source: marketService.ts → fetchMarket → API_MARKET_CANDLES_INTRADAY
@@ -211,7 +261,7 @@ def fetch_candles_intraday(token: str, instrument_key: str, interval: str = "1mi
     try:
         encoded_key = urllib.parse.quote(instrument_key, safe="")
         url         = f"{UPSTOX_API_BASE}/historical-candle/intraday/{encoded_key}/{interval}"
-        resp        = requests.get(url, headers=_headers(token), timeout=10)
+        resp        = _get(token, url, timeout=10)
         if resp.status_code != 200:
             logging.warning(f"candles HTTP {resp.status_code}: {resp.text[:300]}")
             return []
@@ -223,6 +273,13 @@ def fetch_candles_intraday(token: str, instrument_key: str, interval: str = "1mi
                 f"top-level keys: {list(body.keys())} | "
                 f"data keys: {list(body.get('data', {}).keys()) if isinstance(body.get('data'), dict) else type(body.get('data')).__name__}"
             )
+        # Upstox returns candles newest-first (e.g. 15:15 before 14:45).
+        # Sort oldest-first so candles[-1] is the latest candle.
+        if candles:
+            try:
+                candles = sorted(candles, key=_candle_time)
+            except Exception as e:
+                logging.debug(f"candle sort skipped: {e}")
         return candles
     except Exception as e:
         logging.error(f"fetch_candles_intraday error: {e}")
@@ -239,10 +296,10 @@ def fetch_breadth(token: str) -> Optional[dict]:
     try:
         keys = ",".join(NIFTY50_INSTRUMENT_KEYS)
         url = f"{UPSTOX_API_BASE}/market-quote/quotes"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"instrument_key": keys},
-            headers=_headers(token),
             timeout=15,
         )
         if resp.status_code != 200:
@@ -301,10 +358,10 @@ def fetch_option_contracts(token: str, instrument_key: str) -> dict:
     """
     try:
         url = f"{UPSTOX_API_BASE}/option/contract"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"instrument_key": instrument_key},
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -336,10 +393,10 @@ def fetch_option_chain(token: str, instrument_key: str, expiry_date: str) -> lis
     """
     try:
         url = f"{UPSTOX_API_BASE}/option/chain"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={"instrument_key": instrument_key, "expiry_date": expiry_date},
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -359,7 +416,8 @@ def fetch_pcr(token: str, instrument_key: str, expiry: str) -> Optional[float]:
     """
     try:
         url = f"{UPSTOX_API_BASE}/market/pcr"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={
                 "instrument_key": instrument_key,
@@ -367,7 +425,6 @@ def fetch_pcr(token: str, instrument_key: str, expiry: str) -> Optional[float]:
                 "date": _ist_today(),
                 "bucket_interval": 60,
             },
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -389,7 +446,8 @@ def fetch_max_pain(token: str, instrument_key: str, expiry: str) -> Optional[flo
     """
     try:
         url = f"{UPSTOX_API_BASE}/market/max-pain"
-        resp = requests.get(
+        resp = _get(
+            token,
             url,
             params={
                 "instrument_key": instrument_key,
@@ -397,7 +455,6 @@ def fetch_max_pain(token: str, instrument_key: str, expiry: str) -> Optional[flo
                 "date": _ist_today(),
                 "bucket_interval": 60,
             },
-            headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
@@ -494,12 +551,20 @@ def fetch_global_market_data(token: str, primary_option_chain: list, target_symb
     # ── DII (logged but not used in scoring) ──────────────────────────────────
     dii_resp = fetch_dii(token)
     if dii_resp and dii_resp.get("data"):
-        dii_data   = dii_resp["data"]
-        cash_list  = dii_data.get(MARKET_DATA_NSE_EQ_CASH) or []
-        latest_dii = sorted(cash_list, key=lambda x: x.get("time_stamp", 0), reverse=True)
-        if latest_dii:
+        dii_data  = dii_resp["data"]
+        cash_list = dii_data.get(MARKET_DATA_NSE_EQ_CASH) or []
+        # Today's row can be all zeros until the EOD publish. Use the latest
+        # row that has real buy/sell amounts.
+        cash_rows = [
+            r for r in cash_list
+            if (r.get("buy_amount") or 0) != 0 or (r.get("sell_amount") or 0) != 0
+        ]
+        if cash_rows:
+            latest_dii = sorted(cash_rows, key=lambda x: x.get("time_stamp", 0), reverse=True)
             net_cash = (latest_dii[0].get("buy_amount", 0) or 0) - (latest_dii[0].get("sell_amount", 0) or 0)
             logging.info(f"DII Cash Net: {net_cash / 10_000_000:.2f} Cr")
+        else:
+            logging.debug("DII cash rows are all zero — data not published yet")
     # ── News ──────────────────────────────────────────────────────────────────
     news_items  = fetch_news(token, instrument_keys)
     news_alerts = []
@@ -645,8 +710,12 @@ def fetch_market(
     # ── Option Chain — try expiries in order, use first non-empty ─────────────
     option_chain    = []
     selected_expiry = None
-    for candidate in expiry_candidates:
+    for idx, candidate in enumerate(expiry_candidates):
         chain = fetch_option_chain(token, target_instrument_key, candidate)
+        if not chain and idx == 0:
+            # Nearest expiry is the one we want — retry once before moving on.
+            time.sleep(1.0)
+            chain = fetch_option_chain(token, target_instrument_key, candidate)
         if chain:
             option_chain    = chain
             selected_expiry = candidate
