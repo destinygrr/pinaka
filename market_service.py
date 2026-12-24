@@ -4,6 +4,7 @@
 import requests
 import logging
 import urllib.parse
+import datetime
 from typing import Optional
 from config import (
     UPSTOX_API_BASE,
@@ -31,16 +32,17 @@ from synthetic_calculators import (
 from vrd_signals import classify_news
 
 # ── FIX 1: Corrected GLOBAL_QUOTE_KEYS ────────────────────────────────────────
-# Upstox uses full display names with spaces — not abbreviations.
+# Keys taken from Upstox Global Instruments file (global.json.gz).
+# Only GLOBAL_INDEX|SGX NIFTY matched before, so 7 of 8 keys failed.
 GLOBAL_QUOTE_KEYS = {
-    "GLOBAL_INDEX|DOW JONES":       "DOW JONES",
-    "GLOBAL_INDEX|S&P":             "S&P 500",
-    "GLOBAL_INDEX|NIKKEI 225":      "NIKKEI",
-    "GLOBAL_INDEX|HANG SENG":       "HANG SENG",
-    "GLOBAL_INDEX|FTSE 100":        "FTSE 100",
-    "GLOBAL_INDEX|SGX NIFTY":       "GIFT NIFTY",
-    "GLOBAL_INDICATOR|Oil (Brent)": "BRENT OIL",
-    "GLOBAL_INDICATOR|USD INR":     "USD/INR",
+    "GLOBAL_INDEX|^DJI":       "DOW JONES",
+    "GLOBAL_INDEX|^GSPC":      "S&P 500",
+    "GLOBAL_INDEX|^N225":      "NIKKEI 225",
+    "GLOBAL_INDEX|^HSI":       "HANG SENG",
+    "GLOBAL_INDEX|^FTSE":      "FTSE 100",
+    "GLOBAL_INDEX|SGX NIFTY":  "GIFT NIFTY",
+    "GLOBAL_INDICATOR|BZUSD":  "BRENT OIL",
+    "GLOBAL_INDICATOR|USDINR": "USD/INR",
 }
 
 def _headers(token: str) -> dict:
@@ -48,6 +50,11 @@ def _headers(token: str) -> dict:
         "Accept": "application/json",
         "Authorization": f"Bearer {token}",
     }
+
+def _ist_today() -> str:
+    """Today's date in IST as YYYY-MM-DD."""
+    ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    return datetime.datetime.now(ist).strftime("%Y-%m-%d")
 
 # ── fetch VIX ─────────────────────────────────────────────────────────────────
 def fetch_vix(token: str) -> Optional[float]:
@@ -211,8 +218,8 @@ def fetch_candles_intraday(token: str, instrument_key: str, interval: str = "1mi
         body    = resp.json()
         candles = body.get("data", {}).get("candles") or []
         if not candles:
-            logging.warning(
-                f"Candles 200 but empty — "
+            logging.debug(
+                f"Candles 200 but empty (normal before 9:15 AM IST) — "
                 f"top-level keys: {list(body.keys())} | "
                 f"data keys: {list(body.get('data', {}).keys()) if isinstance(body.get('data'), dict) else type(body.get('data')).__name__}"
             )
@@ -257,11 +264,14 @@ def fetch_breadth(token: str) -> Optional[dict]:
         for key in data:
             quote      = data[key]
             last_price = quote.get("last_price", 0) or 0
+            # Previous close: prefer last_price - net_change (exact), then ohlc.close.
+            net_change = quote.get("net_change")
             ohlc       = quote.get("ohlc") or {}
-            prev_close = ohlc.get("close", 0) or 0
-            if prev_close == 0:
-                prev_close = quote.get("close", 0) or 0
-            if prev_close == 0:
+            if net_change is not None and last_price:
+                prev_close = last_price - net_change
+            else:
+                prev_close = ohlc.get("close", 0) or quote.get("close", 0) or 0
+            if prev_close == 0 or last_price == 0:
                 continue
             if last_price > prev_close:
                 advances += 1
@@ -344,19 +354,28 @@ def fetch_option_chain(token: str, instrument_key: str, expiry_date: str) -> lis
 def fetch_pcr(token: str, instrument_key: str, expiry: str) -> Optional[float]:
     """
     Source: marketService.ts → fetchSymbolSentiment → API_MARKET_PCR
-    GET /v2/market/pcr?instrument_key={key}&expiry_date={date}
+    GET /v2/market/pcr?instrument_key={key}&expiry={date}&date={today}&bucket_interval=60
+    Response: {status, data: {pcr: float, ...}}
     """
     try:
         url = f"{UPSTOX_API_BASE}/market/pcr"
         resp = requests.get(
             url,
-            params={"instrument_key": instrument_key, "expiry_date": expiry},
+            params={
+                "instrument_key": instrument_key,
+                "expiry": expiry,
+                "date": _ist_today(),
+                "bucket_interval": 60,
+            },
             headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
+            logging.debug(f"PCR fetch HTTP {resp.status_code}")
             return None
-        return resp.json().get("value")
+        body = resp.json()
+        pcr = (body.get("data") or {}).get("pcr")
+        return float(pcr) if pcr is not None else None
     except Exception as e:
         logging.error(f"fetch_pcr error: {e}")
         return None
@@ -365,19 +384,26 @@ def fetch_pcr(token: str, instrument_key: str, expiry: str) -> Optional[float]:
 def fetch_max_pain(token: str, instrument_key: str, expiry: str) -> Optional[float]:
     """
     Source: marketService.ts → fetchSymbolSentiment → API_MARKET_MAX_PAIN
-    GET /v2/market/max-pain?instrument_key={key}&expiry_date={date}
+    GET /v2/market/max-pain?instrument_key={key}&expiry={date}&date={today}&bucket_interval=60
+    Response: {status, data: {max_pain: float, ...}}
     """
     try:
         url = f"{UPSTOX_API_BASE}/market/max-pain"
         resp = requests.get(
             url,
-            params={"instrument_key": instrument_key, "expiry_date": expiry},
+            params={
+                "instrument_key": instrument_key,
+                "expiry": expiry,
+                "date": _ist_today(),
+                "bucket_interval": 60,
+            },
             headers=_headers(token),
             timeout=10,
         )
         if resp.status_code != 200:
+            logging.debug(f"Max pain fetch HTTP {resp.status_code}")
             return None
-        return resp.json().get("data", {}).get("max_pain")
+        return (resp.json().get("data") or {}).get("max_pain")
     except Exception as e:
         logging.error(f"fetch_max_pain error: {e}")
         return None
