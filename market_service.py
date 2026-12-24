@@ -186,6 +186,37 @@ def fetch_news(token: str, instrument_keys: str) -> list:
         return []
 
 # ── fetch Global Indices ───────────────────────────────────────────────────────
+# Upstox quote API rejects GLOBAL_INDICATOR keys (BZUSD, USDINR) with
+# "Invalid instrument key" (open Upstox issue). Use Yahoo Finance for these two.
+YAHOO_FALLBACK = {
+    "BRENT OIL": "BZ=F",
+    "USD/INR":   "INR=X",
+}
+
+def _fetch_yahoo_quote(symbol: str) -> Optional[dict]:
+    """Last price and previous close from Yahoo Finance chart API."""
+    try:
+        resp = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+            params={"interval": "1m", "range": "1d"},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=8,
+        )
+        if resp.status_code != 200:
+            logging.debug(f"Yahoo {symbol} HTTP {resp.status_code}")
+            return None
+        meta = (
+            (resp.json().get("chart", {}).get("result") or [{}])[0].get("meta", {})
+        )
+        last = meta.get("regularMarketPrice")
+        prev = meta.get("chartPreviousClose") or meta.get("previousClose") or 0
+        if not last:
+            return None
+        return {"last_price": float(last), "prev_close": float(prev or 0)}
+    except Exception as e:
+        logging.debug(f"Yahoo {symbol} error: {e}")
+        return None
+
 def fetch_global_indices(token: str) -> dict:
     """
     Source: marketService.ts → fetchMarket → global indices block
@@ -231,6 +262,25 @@ def fetch_global_indices(token: str) -> dict:
         except Exception as e:
             logging.debug(f"global key {instrument_key} error: {e} — skipping")
             continue
+
+    # Fill the keys Upstox rejects with Yahoo Finance prices
+    resolved = {item["name"] for item in items}
+    for name, yahoo_symbol in YAHOO_FALLBACK.items():
+        if name in resolved:
+            continue
+        fb = _fetch_yahoo_quote(yahoo_symbol)
+        if not fb:
+            continue
+        last_price, prev_close = fb["last_price"], fb["prev_close"]
+        change_per = (
+            round(((last_price - prev_close) / prev_close) * 100, 2)
+            if prev_close > 0 else 0.0
+        )
+        items.append({
+            "name":       name,
+            "last_price": last_price,
+            "change_per": change_per,
+        })
 
     if items:
         resolved = {item["name"] for item in items}
@@ -551,18 +601,36 @@ def fetch_global_market_data(token: str, primary_option_chain: list, target_symb
     # ── DII (logged but not used in scoring) ──────────────────────────────────
     dii_resp = fetch_dii(token)
     if dii_resp and dii_resp.get("data"):
-        dii_data  = dii_resp["data"]
-        cash_list = dii_data.get(MARKET_DATA_NSE_EQ_CASH) or []
+        dii_data = dii_resp["data"]
+        if isinstance(dii_data, dict):
+            cash_list = dii_data.get(MARKET_DATA_NSE_EQ_CASH) or []
+        elif isinstance(dii_data, list):
+            cash_list = dii_data
+        else:
+            cash_list = []
         # Today's row can be all zeros until the EOD publish. Use the latest
         # row that has real buy/sell amounts.
-        cash_rows = [
-            r for r in cash_list
-            if (r.get("buy_amount") or 0) != 0 or (r.get("sell_amount") or 0) != 0
-        ]
+        cash_rows = []
+        for r in cash_list:
+            try:
+                buy  = float(r.get("buy_amount") or 0)
+                sell = float(r.get("sell_amount") or 0)
+            except (TypeError, ValueError):
+                continue
+            if buy != 0 or sell != 0:
+                cash_rows.append((r.get("time_stamp") or 0, buy, sell))
         if cash_rows:
-            latest_dii = sorted(cash_rows, key=lambda x: x.get("time_stamp", 0), reverse=True)
-            net_cash = (latest_dii[0].get("buy_amount", 0) or 0) - (latest_dii[0].get("sell_amount", 0) or 0)
-            logging.info(f"DII Cash Net: {net_cash / 10_000_000:.2f} Cr")
+            ts, buy, sell = max(cash_rows, key=lambda x: x[0])
+            net_cash = buy - sell
+            dii_date = ""
+            if isinstance(ts, (int, float)) and ts > 0:
+                ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+                secs = ts / 1000 if ts > 1e11 else ts
+                dii_date = datetime.datetime.fromtimestamp(secs, ist).strftime("%Y-%m-%d")
+            logging.info(
+                f"DII Cash Net ({dii_date}): {net_cash / 10_000_000:.2f} Cr "
+                f"[buy={buy / 10_000_000:.2f} Cr, sell={sell / 10_000_000:.2f} Cr]"
+            )
         else:
             logging.debug("DII cash rows are all zero — data not published yet")
     # ── News ──────────────────────────────────────────────────────────────────
