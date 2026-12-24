@@ -177,7 +177,7 @@ NIFTY50_INSTRUMENT_KEYS = [
     "NSE_EQ|INE101A01026",   # Mahindra & Mahindra
     "NSE_EQ|INE585B01010",   # Maruti Suzuki
     "NSE_EQ|INE027H01010",   # Max Healthcare
-    "NSE_EQ|INE239A01016",   # Nestle India
+    "NSE_EQ|INE239A01024",   # Nestle India
     "NSE_EQ|INE733E01010",   # NTPC
     "NSE_EQ|INE752E01010",   # Power Grid Corporation
     "NSE_EQ|INE002A01018",   # Reliance Industries
