@@ -2,6 +2,17 @@ name: PINAKA - Algo Trade Bot
 
 on:
   workflow_dispatch:
+    inputs:
+      trade2_extended_target:
+        description: 'Trade 2 extended target'
+        required: false
+        default: '0.40'
+        type: choice
+        options:
+          - '0.25'
+          - '0.30'
+          - '0.35'
+          - '0.40'
 
 jobs:
   trade:
@@ -22,9 +33,18 @@ jobs:
       - name: Run trading bot
         run: python main.py
         env:
-          UPSTOX_API_KEY:     ${{ secrets.UPSTOX_API_KEY }}
-          UPSTOX_API_SECRET:  ${{ secrets.UPSTOX_API_SECRET }}
-          UPSTOX_TOKEN:       ${{ secrets.UPSTOX_TOKEN }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
-          PAPER_TRADE:        "true"
+          UPSTOX_API_KEY:            ${{ secrets.UPSTOX_API_KEY }}
+          UPSTOX_API_SECRET:         ${{ secrets.UPSTOX_API_SECRET }}
+          UPSTOX_TOKEN:              ${{ secrets.UPSTOX_TOKEN }}
+          UPSTOX_ACCESS_TOKEN:       ${{ secrets.UPSTOX_ACCESS_TOKEN }}
+          TELEGRAM_BOT_TOKEN:        ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:          ${{ secrets.TELEGRAM_CHAT_ID }}
+          PAPER_TELEGRAM_BOT_TOKEN:  ${{ secrets.PAPER_TELEGRAM_BOT_TOKEN }}
+          PAPER_TELEGRAM_CHAT_ID:    ${{ secrets.PAPER_TELEGRAM_CHAT_ID }}
+          PAPER_TRADE:               "true"
+          MAX_TRADES_PER_DAY:        "2"
+          TRADE2_EXTENDED_TARGET:    ${{ github.event.inputs.trade2_extended_target || '0.40' }}
+          MAX_DAILY_LOSS:            "3000"
+          LOTS:                      "1"
+          BLOCK_REPEAT_SIGNAL:       "YES"
+          ALLOW_REENTRY:             "NO"
