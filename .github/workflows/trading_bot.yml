@@ -46,5 +46,6 @@ jobs:
           TRADE2_EXTENDED_TARGET:    ${{ github.event.inputs.trade2_extended_target || '0.40' }}
           MAX_DAILY_LOSS:            "3000"
           LOTS:                      "1"
+          ORDER_DELAY_MS:            "500"
           BLOCK_REPEAT_SIGNAL:       "YES"
           ALLOW_REENTRY:             "NO"
