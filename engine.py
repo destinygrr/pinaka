@@ -55,6 +55,7 @@ from config import (
     WS_FALLBACK_POLL_SEC,
     WS_FIRST_TICK_WAIT_SEC,
     ORDER_DELAY_MS,
+    EXPIRY_DAY_ENTRY_H, EXPIRY_DAY_ENTRY_M,
     LOTS,
     STARTING_CAPITAL,
     BLOCK_REPEAT_SIGNAL,
@@ -66,6 +67,8 @@ from market_service import (
     fetch_global_market_data,
     fetch_symbol_sentiment,
     fetch_candles_intraday,
+    fetch_option_contracts,
+    fetch_option_chain,
 )
 from indicators import compute_all_indicators
 from strategy_engine import get_final_signal, run_hard_stop_checks
@@ -186,12 +189,20 @@ def select_atm_contract(chain: list, direction: str, spot: float, otm_skip: int 
     return None
 
 
-def _entry_time_ok(now: datetime.datetime) -> bool:
+def _entry_time_ok(now: datetime.datetime, expiry_day: bool = False) -> bool:
     lh, lm = map(int, LAST_ENTRY_TIME.split(":"))
-    opened = (now.hour > MARKET_OPEN_H or
-              (now.hour == MARKET_OPEN_H and now.minute >= MARKET_OPEN_M))
-    before_cutoff = now.hour < lh or (now.hour == lh and now.minute < lm)
+    if expiry_day:
+        oh, om = EXPIRY_DAY_ENTRY_H, EXPIRY_DAY_ENTRY_M
+    else:
+        oh, om = MARKET_OPEN_H, MARKET_OPEN_M
+    opened = (now.hour, now.minute) >= (oh, om)
+    before_cutoff = (now.hour, now.minute) < (lh, lm)
     return opened and before_cutoff
+
+
+def _before_last_entry(now: datetime.datetime) -> bool:
+    lh, lm = map(int, LAST_ENTRY_TIME.split(":"))
+    return (now.hour, now.minute) < (lh, lm)
 
 
 class Engine:
@@ -216,10 +227,41 @@ class Engine:
         self.daily_loss_alerted = False
         self.last_signal_at = 0.0
         self.running_capital = journal.get_running_capital(STARTING_CAPITAL)
+        self.is_expiry_day = False
+        self.next_expiry = ""
+        self._expiry_checked_date = ""
 
     @staticmethod
     def _today() -> str:
         return get_ist_now().strftime("%Y-%m-%d")
+
+    def _refresh_expiry_info(self, now: datetime.datetime) -> None:
+        """Check once per day if today is the NIFTY expiry day.
+        On expiry day: use the next expiry and start entries at 09:30 IST.
+        """
+        if self._expiry_checked_date == self.trade_date:
+            return
+        self._expiry_checked_date = self.trade_date
+        self.is_expiry_day = False
+        self.next_expiry = ""
+        key = UNDERLYING_INSTRUMENT_KEYS.get(UNDERLYING_MODE, "NSE_INDEX|Nifty 50")
+        data = fetch_option_contracts(UPSTOX_TOKEN, key)
+        expiries = sorted(data.get("expiries", []) or [])
+        today = now.strftime("%Y-%m-%d")
+        future = [e for e in expiries if e > today]
+        if today in expiries:
+            self.is_expiry_day = True
+            self.next_expiry = future[0] if future else ""
+            logging.info(
+                f"Expiry day {today} — using next expiry "
+                f"{self.next_expiry or 'N/A'} | entries start "
+                f"{EXPIRY_DAY_ENTRY_H:02d}:{EXPIRY_DAY_ENTRY_M:02d} IST"
+            )
+        else:
+            logging.info(
+                f"Not an expiry day ({today}) — nearest expiry "
+                f"{future[0] if future else 'N/A'}"
+            )
 
     # ── Day state ─────────────────────────────────────────────────────────────
     def _rollover(self, now: datetime.datetime) -> None:
@@ -235,6 +277,9 @@ class Engine:
         self.last_entry_signal_id = None
         self.daily_loss_alerted = False
         self.running_capital = journal.get_running_capital(STARTING_CAPITAL)
+        self.is_expiry_day = False
+        self.next_expiry = ""
+        self._expiry_checked_date = ""
 
     def _today_pnl(self) -> float:
         return journal.get_daily_pnl(self.trade_date)
@@ -259,7 +304,7 @@ class Engine:
             return False
         if self.daily_trades == 1 and not self.trade1_sl_hit:
             return False
-        if not _entry_time_ok(now):
+        if not _entry_time_ok(now, self.is_expiry_day):
             return False
         return True
 
@@ -273,7 +318,7 @@ class Engine:
             return True
         if self._today_pnl() <= -MAX_DAILY_LOSS:
             return True
-        if not _entry_time_ok(now):
+        if not _before_last_entry(now):
             return True
         return False
 
@@ -289,6 +334,32 @@ class Engine:
         if not market.get("optionChain"):
             logging.warning("No option chain — skipping signal check")
             return None
+
+        # Expiry day: replace nearest-expiry chain with next-week expiry chain.
+        if self.is_expiry_day:
+            if not self.next_expiry:
+                logging.warning("Expiry day but no next expiry found — entry skipped")
+                return None
+            key = UNDERLYING_INSTRUMENT_KEYS.get(symbol, "NSE_INDEX|Nifty 50")
+            next_chain = fetch_option_chain(UPSTOX_TOKEN, key, self.next_expiry)
+            if not next_chain:
+                logging.warning(
+                    f"Expiry day: next expiry {self.next_expiry} chain empty "
+                    "— entry skipped"
+                )
+                return None
+            market["optionChain"] = next_chain
+            market["expiry"] = self.next_expiry
+            resolved_next = resolve_instrument(
+                UPSTOX_TOKEN, key, self.next_expiry, symbol
+            )
+            market["lotSize"] = (
+                resolved_next.get("lot_size") or market.get("lotSize")
+            )
+            logging.info(
+                f"Expiry day: using next expiry {self.next_expiry} "
+                f"({len(next_chain)} strikes, lot={market['lotSize']})"
+            )
 
         global_data = fetch_global_market_data(
             UPSTOX_TOKEN, market.get("optionChain", []), [symbol]
@@ -853,6 +924,9 @@ class Engine:
                 now = get_ist_now()
                 if now.strftime("%Y-%m-%d") != self.trade_date:
                     self._rollover(now)
+
+                        # 0. Expiry-day check once per day
+                self._refresh_expiry_info(now)
 
                 # 1. Supervise open position every tick
                 if self.position is not None:

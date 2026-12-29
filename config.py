@@ -68,6 +68,9 @@ STARTING_CAPITAL:              float = float(os.getenv("STARTING_CAPITAL", "2000
 BLOCK_REPEAT_SIGNAL:           bool  = _env_bool("BLOCK_REPEAT_SIGNAL", "YES")
 ALLOW_REENTRY:                 bool  = _env_bool("ALLOW_REENTRY", "NO")
 MARKET_DEPTH_MAX_AGE_SEC:      int   = 10
+# Expiry-day rule: buy next-week expiry ATM strike; entries start 09:30 IST
+EXPIRY_DAY_ENTRY_H:            int   = 9
+EXPIRY_DAY_ENTRY_M:            int   = 30
 # WebSocket feed (V3) + paper fill timing
 WS_STALE_SEC:                  float = 3.0    # silent stream -> REST fallback
 WS_FALLBACK_POLL_SEC:          float = 1.0    # REST poll rate during fallback
