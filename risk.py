@@ -51,6 +51,9 @@ class Position:
     slippage_rs: float = 0.0
     slippage_pct: float = 0.0
     paper_trade_id: str = ""
+    # V3 check at entry (for the entry alert)
+    nifty_sentiment: str = ""
+    v3_signal: str = ""
     # Computed levels
     target_pct: float = TARGET_PCT
     initial_sl: float = 0.0

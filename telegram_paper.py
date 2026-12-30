@@ -112,6 +112,8 @@ def entry_filled(pos, fill: dict, spot: float = 0.0) -> None:
         f"(spread {fill.get('spread_pct', 0):.2f}%)",
         f"Quantity       : {pos.quantity} ({pos.lot_size} x lot)",
         f"Spot Price     : ₹{spot:,.2f}" if spot else "",
+        f"Nifty Sent.    : nifty={pos.nifty_sentiment or 'neutral'}"
+        f" | V3={pos.v3_signal or 'hold'}",
         "━━━━━━━━━━━━━━━━━━━━━━━",
         f"Initial SL     : ₹{pos.initial_sl} (15%)",
         f"Target         : ₹{pos.target} ({pos.target_pct * 100:.0f}%)",

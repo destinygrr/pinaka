@@ -82,6 +82,7 @@ from paper_broker import (
     PaperBroker, SpreadTooWide, InsufficientLiquidity, round_paise, format_levels,
 )
 from cost_model import cost_model
+from v3_sentiment import evaluate_nifty_sentiment_from_advance_count
 from risk import Position
 from order_gateway import OrderGateway
 from instruments import resolve_instrument
@@ -612,6 +613,11 @@ class Engine:
             )
 
         vrd = snap["vrd"]
+        breadth = market.get("breadth") or {}
+        nifty_sentiment = evaluate_nifty_sentiment_from_advance_count(
+            breadth.get("advances")
+        )
+        v3_signal = market.get("v3", "hold")
         position = Position(
             instrument_key=instrument_key,
             direction=direction,
@@ -642,6 +648,8 @@ class Engine:
             slippage_rs=slip["slippage_rs"],
             slippage_pct=slip["slippage_pct"],
             paper_trade_id=paper_trade_id,
+            nifty_sentiment=nifty_sentiment,
+            v3_signal=v3_signal,
         )
 
         self.position = position
@@ -652,7 +660,8 @@ class Engine:
         logging.info(
             f"[{symbol}] Trade {trade_no} filled {direction} {strike} "
             f"@ ₹{fill_price} qty={quantity} SL=₹{position.initial_sl} "
-            f"target=₹{position.target} ({position.target_pct * 100:.0f}%)"
+            f"target=₹{position.target} ({position.target_pct * 100:.0f}%) "
+            f"nifty={nifty_sentiment} v3={v3_signal}"
         )
         tg.entry_filled(position, fill, spot_price)
 
